@@ -80,7 +80,10 @@ def pin_key_parts(**fields) -> str:
 def _shareable(assembled: AssembledContext) -> bool:
     if not assembled.prepend_text:
         return False
-    if assembled.speaker_roster_snapshot is not None or assembled.speaker_context is not None:
+    # Without a roster the assembled context only echoes the caller's own
+    # speaker context, which the caller keeps. A roster binds a snapshot id
+    # minted for one request, and that cannot be handed to another.
+    if assembled.speaker_roster_snapshot is not None or assembled.speaker_roster_text:
         return False
     if assembled.recent_conversation_messages:
         return False

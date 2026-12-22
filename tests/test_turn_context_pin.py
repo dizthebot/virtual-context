@@ -88,7 +88,7 @@ def test_pins_never_cross_conversations():
     {"matched_tags": ["_general"]},
     {"matched_tags": []},
     {"speaker_roster_snapshot": object()},
-    {"speaker_context": object()},
+    {"speaker_roster_text": "<speakers>...</speakers>"},
     {"recent_conversation_messages": [Message(role="user", content="mine")]},
 ])
 def test_request_bound_or_empty_context_is_not_pinned(unshareable):
@@ -140,3 +140,11 @@ def test_a_memory_tool_gets_a_real_assembly_on_first_need():
     assert retrieval._current_reassembly_snapshot() == ("fresh",)
     assert retrieval._current_reassembly_snapshot() == ("fresh",)
     assert calls == [("q", "m")]
+
+
+@pytest.mark.regression("PROXY-044")
+def test_a_context_that_only_echoes_the_callers_speaker_context_is_pinned():
+    """Assembly hands the caller's own speaker context back whenever no roster is built."""
+    memo = _Memo()
+    assert turn_context_pin.save(memo, "conv", _key(), _assembled(speaker_context=object())) is True
+    assert turn_context_pin.load(memo, "conv", _key()).speaker_context is None
