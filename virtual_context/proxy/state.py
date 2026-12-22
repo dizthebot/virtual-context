@@ -1619,6 +1619,7 @@ class ProxyState:
         # phase='init' → 'active'; total>done with phase in ('init','active')
         # → 'ingesting'). Steps 6-8 will be added by tasks A26-A29.
         snap = self.engine._store.read_progress_snapshot(conversation_id)
+        _mark("progress_snapshot")
         total_ingestible = snap.total_ingestible
         done_ingestible = snap.done_ingestible
 
@@ -1681,6 +1682,7 @@ class ProxyState:
                 raw_payload_entries=new_raw,
                 lease_ttl_s=INGESTION_LEASE_TTL_S,
             )
+            _mark("claim_ingestion")
         except (AttributeError, NotImplementedError):
             logger.error(
                 "INGEST_COMPLETE_GROUP_ATOMIC_UNAVAILABLE conv=%s; "
