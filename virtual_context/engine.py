@@ -585,6 +585,7 @@ class VirtualContextEngine:
                     self.config.conversation_id, exc_info=True,
                 )
                 _session = None
+            _init_marks.append(("session_state_load", _init_time.monotonic()))
             if _session is not None and not getattr(_session, "deleted", False):
                 self.hydrate_from_session_state(_session)
                 self._self_hydrated_from_provider = True
@@ -597,6 +598,7 @@ class VirtualContextEngine:
                     self._engine_state.last_completed_turn,
                 )
 
+        _init_marks.append(("session_state_apply", _init_time.monotonic()))
         self._bootstrap_vocabulary()
         _init_marks.append(("vocabulary", _init_time.monotonic()))
         logger.info(
