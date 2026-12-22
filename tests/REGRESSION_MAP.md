@@ -1545,6 +1545,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_untagged_group_scan_postgres.py` | BUG-150 |
+| `test_turn_context_pin.py` | PROXY-044 |
 | `test_admission_counts_once.py` | PROXY-045 |
 | `test_repeated_text_always_dropped.py` | PROXY-046 |
 | `test_judgment_topic_select.py` | BUG-148 |
@@ -1778,6 +1779,20 @@ Use `pytest -m regression` to run all regression tests.
   - `test_admission_counts_once.py::test_a_known_count_close_to_the_limit_is_checked_again`
   - `test_admission_counts_once.py::test_an_uncounted_payload_that_fits_is_counted_once`
   - `test_admission_counts_once.py::test_a_wrong_known_count_cannot_admit_an_oversized_payload_past_the_headroom`
+
+### PROXY-044 — the injected context changed between the tool calls of one turn
+
+- **Symptom**: across the tool round trips of a single user turn the provider reported the same cached prefix (78,681 tokens) while the input grew from 84,201 to 132,838 tokens, and each call spent 0.6 to 1.9 seconds in retrieval answering the same user message again.
+- **Root cause**: every request assembled its own context. Which facts were curated and how topics were ordered differed between requests and between processes, so the injected block, which sits in front of the turn's tool chain, differed from call to call and the provider re-read everything after it.
+- **Fix**: `turn_context_pin` stores the context the first request of a turn assembles and serves it byte for byte to the turn's later requests from shared state. The key covers the user message, the working set, the compaction position, the requester and the model. Request-bound or empty contexts are not stored. A reused request defers its assembly, and a memory tool that needs a reassembly triggers it. `VC_TURN_CONTEXT_PIN=0` turns it off.
+- **Tests**:
+  - `test_turn_context_pin.py::test_a_later_request_of_the_turn_gets_the_same_context_byte_for_byte`
+  - `test_turn_context_pin.py::test_anything_that_should_change_the_context_gets_its_own_pin`
+  - `test_turn_context_pin.py::test_pins_never_cross_conversations`
+  - `test_turn_context_pin.py::test_request_bound_or_empty_context_is_not_pinned`
+  - `test_turn_context_pin.py::test_an_entry_from_another_format_version_is_ignored`
+  - `test_turn_context_pin.py::test_a_reused_context_never_leaves_another_turns_retrieval_behind`
+  - `test_turn_context_pin.py::test_a_memory_tool_gets_a_real_assembly_on_first_need`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 

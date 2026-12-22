@@ -1660,15 +1660,67 @@ async def prepare_payload(
                 )
 
                 t1 = time.monotonic()
-                assembled = await asyncio.to_thread(
-                    state.engine.on_message_inbound,
-                    user_message,
-                    live_history,
-                    _model_name,
-                    request_roles=_request_roles,
-                    speaker_context=_speaker_context,
-                )
-                inbound_ms = _note_prep("on_message_inbound", t1)
+                # A turn's tool round trips resend the same user message.
+                # They reuse the context its first request assembled, so the
+                # injected text stays identical for the whole turn.
+                from . import turn_context_pin
+                _pin_provider = getattr(state.engine, "_session_state_provider", None)
+                _pin_conversation = state.engine.config.conversation_id
+                _pin_key = ""
+                if (
+                    turn_context_pin.enabled()
+                    and _pin_provider is not None
+                    and hasattr(_pin_provider, "load_retrieval_memo")
+                ):
+                    _pin_fields = dict(
+                        user_message=user_message,
+                        user_raw_content=live_history[-1].raw_content,
+                        model_name=_model_name,
+                        engine=state.engine,
+                        request_roles=_request_roles,
+                        speaker_context=_speaker_context,
+                    )
+                    try:
+                        _pin_key = turn_context_pin.pin_key(**_pin_fields)
+                    except Exception:
+                        logger.warning("TURN_CONTEXT_PIN key failed", exc_info=True)
+                        _pin_key = ""
+                assembled = None
+                if _pin_key:
+                    assembled = await asyncio.to_thread(
+                        turn_context_pin.load, _pin_provider, _pin_conversation, _pin_key,
+                    )
+                if assembled is not None:
+                    state.engine._retrieval.defer_inbound(
+                        user_message, live_history, _model_name,
+                        request_roles=_request_roles,
+                        speaker_context=_speaker_context,
+                        presented_segment_refs=assembled.presented_segment_refs,
+                    )
+                    inbound_ms = _note_prep("turn_context_pin_hit", t1)
+                    logger.info(
+                        "TURN_CONTEXT_PIN hit conv=%s key=%s chars=%d",
+                        _pin_conversation, _pin_key[8:20], len(assembled.prepend_text),
+                    )
+                else:
+                    assembled = await asyncio.to_thread(
+                        state.engine.on_message_inbound,
+                        user_message,
+                        live_history,
+                        _model_name,
+                        request_roles=_request_roles,
+                        speaker_context=_speaker_context,
+                    )
+                    inbound_ms = _note_prep("on_message_inbound", t1)
+                    if _pin_key:
+                        _pinned = await asyncio.to_thread(
+                            turn_context_pin.save, _pin_provider, _pin_conversation, _pin_key, assembled,
+                        )
+                        logger.info(
+                            "TURN_CONTEXT_PIN miss conv=%s key=%s stored=%s parts=%s",
+                            _pin_conversation, _pin_key[8:20], _pinned,
+                            turn_context_pin.pin_key_parts(**_pin_fields),
+                        )
 
                 # Roster construction is the single point that mints a
                 # snapshot id, and it hands back this request's context with

@@ -107,14 +107,60 @@ class RetrievalAssembler:
         # observe either the complete old snapshot or the complete new one,
         # never a result from request B paired with request A's authority.
         self._last_reassembly_snapshot = None
+        # Arguments of a request that reused its turn's stored context
+        # instead of assembling one. Reassembly runs them on first need.
+        self._deferred_inbound: tuple | None = None
         self._presented_segment_refs: set[str] = set()
         self._context_hint_cache_key: str = ""
         self._context_hint_cache_value: str = ""
         if callable(getattr(self._paging, "set_memory_renderer", None)):
             self._paging.set_memory_renderer(self._render_paging_memory)
 
-    def _render_paging_memory(self, tag, depth, *, speaker_context=None):
+    def defer_inbound(
+        self,
+        message: str,
+        conversation_history: list,
+        model_name: str = "",
+        max_context_tokens: int | None = None,
+        *,
+        request_roles=None,
+        speaker_context=None,
+        presented_segment_refs=(),
+    ) -> None:
+        """Record a request that was served its turn's stored context.
+
+        Nothing is retrieved or assembled. The previous request's reassembly
+        state is cleared so a memory tool can never re-render from another
+        turn's retrieval, and the arguments are kept so the first tool that
+        needs a reassembly gets one for this request.
+        """
+        self._last_reassembly_snapshot = None
+        self._last_retrieval_result = None
+        self._last_conversation_history = None
+        self._last_model_name = model_name
+        self._last_request_roles = request_roles
+        self._last_speaker_context = speaker_context
+        self._presented_segment_refs = set(presented_segment_refs or ())
+        self._deferred_inbound = (
+            message, list(conversation_history), model_name, max_context_tokens,
+            request_roles, speaker_context,
+        )
+
+    def _current_reassembly_snapshot(self):
+        """The reassembly snapshot, assembling a deferred request on first need."""
         snapshot = self._last_reassembly_snapshot
+        deferred = self._deferred_inbound
+        if snapshot is None and deferred is not None:
+            message, history, model_name, max_context_tokens, request_roles, speaker_context = deferred
+            self.on_message_inbound(
+                message, history, model_name, max_context_tokens,
+                request_roles=request_roles, speaker_context=speaker_context,
+            )
+            snapshot = self._last_reassembly_snapshot
+        return snapshot
+
+    def _render_paging_memory(self, tag, depth, *, speaker_context=None):
+        snapshot = self._current_reassembly_snapshot()
         if snapshot is None or not self._reassembly_context_matches(snapshot[4], speaker_context):
             return None
         return self._assembler.render_topic_memory(tag, depth, speaker_context=speaker_context)
@@ -768,6 +814,7 @@ class RetrievalAssembler:
             )
 
         # Cache for reassemble_context() -- used after paging tool execution
+        self._deferred_inbound = None
         self._last_retrieval_result = retrieval_result
         # Cache the exact assembly view. Re-applying a conversation-scoped
         # watermark during paging reassembly can remove channel-local rows a
@@ -837,7 +884,7 @@ class RetrievalAssembler:
         Returns the updated prepend_text, or "" if no matching prior inbound
         call exists.
         """
-        snapshot = self._last_reassembly_snapshot
+        snapshot = self._current_reassembly_snapshot()
         if snapshot is None:
             return ""
         (
