@@ -1544,6 +1544,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_prepare_user_message_strip.py` | BUG-060 |
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
+| `test_judgment_topic_select.py` | BUG-148 |
 | `test_actor_card_admission_quality.py` | BUG-063 |
 | `test_actor_card_style_evidence.py` | BUG-069 |
 | `test_actor_card_resource_preferences.py` | BUG-071 |
@@ -1720,6 +1721,15 @@ Use `pytest -m regression` to run all regression tests.
   - `test_shared_cache_consistency.py::test_an_expired_snapshot_is_not_served_from_a_process_copy`
   - `test_shared_cache_consistency.py::test_an_unchanged_snapshot_is_not_fetched_again`
   - `test_shared_cache_consistency.py::test_deleting_a_snapshot_reaches_every_process`
+
+### BUG-148 — "nothing relevant" was asked of Jev again on every continuation call
+
+- **Symptom**: topic selection cost a Jev call on every call of a tool loop even when tagging and scoring were served from the retrieval memo (`RETRIEVAL_MEMO hit` followed by `JUDGMENT_FALLBACK seam=topic_select reason=none_relevant`).
+- **Root cause**: only a positive choice was kept in the memo. The answer that no candidate qualifies is as repeatable as a choice but was discarded.
+- **Fix**: `select_topics` reports when Jev answered and nothing qualified, and the retriever keeps that answer under the same memo key. A failed or skipped call is still retried.
+- **Tests**:
+  - `test_judgment_topic_select.py::test_nothing_relevant_is_asked_once_per_turn_not_once_per_tool_call`
+  - `test_judgment_topic_select.py::test_a_failed_jev_call_is_asked_again_on_the_next_call`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 

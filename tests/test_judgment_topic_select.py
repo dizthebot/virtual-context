@@ -197,3 +197,46 @@ def test_segment_candidates_come_from_database_ranking_when_vector_search_is_on(
     retriever.judgment_runtime, _ = _runtime("jev", {}, segment_pool_size=2)
     assert [s.ref for s in retriever._segment_candidates([1.0, 0.0])] == ["a", "c"]
     assert retriever.store.calls == [None, 2]
+
+
+class _Memo:
+    def __init__(self):
+        self.saved = {}
+
+    def load_retrieval_memo(self, conversation_id, memo_key):
+        return self.saved.get(memo_key)
+
+    def save_retrieval_memo(self, conversation_id, memo_key, payload, **_):
+        self.saved[memo_key] = payload
+
+
+def _memo_retriever(rt):
+    class _Store:
+        def get_tag_summary(self, tag, conversation_id=""):
+            return TagSummary(tag=tag, summary=f"{tag} summary", summary_tokens=3)
+
+    retriever = ContextRetriever.__new__(ContextRetriever)
+    retriever.store = _Store()
+    retriever._conversation_id = "conv"
+    retriever._session_state_provider = None
+    retriever.judgment_runtime = rt
+    return retriever
+
+
+@pytest.mark.regression("BUG-148")
+def test_nothing_relevant_is_asked_once_per_turn_not_once_per_tool_call():
+    rt, seen = _runtime("jev", {f"T:{tag}": 0.1 for tag in RANKED}, topic_min_probability=0.5)
+    retriever, memo = _memo_retriever(rt), _Memo()
+    first = retriever._select_topics("q", RANKED, 2, memo, "key")
+    again = retriever._select_topics("q", RANKED, 2, memo, "key")
+    assert first == again == (RANKED[:2], False, [])
+    assert len(seen) == 1, "the same question was sent to Jev again for the same turn"
+
+
+@pytest.mark.regression("BUG-148")
+def test_a_failed_jev_call_is_asked_again_on_the_next_call():
+    rt, seen = _runtime("jev", {}, fail=True)
+    retriever, memo = _memo_retriever(rt), _Memo()
+    retriever._select_topics("q", RANKED, 2, memo, "key")
+    retriever._select_topics("q", RANKED, 2, memo, "key")
+    assert len(seen) >= 2 and memo.saved == {}

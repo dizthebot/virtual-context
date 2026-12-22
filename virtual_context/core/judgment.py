@@ -497,6 +497,7 @@ def select_topics(
     max_results: int,
     runtime: JudgmentRuntime | None = None,
     segment_candidates: list[tuple[str, str]] | tuple = (),
+    answered: dict | None = None,
 ) -> tuple[list[str], bool, list[str]]:
     """Choose what to retrieve for *query* from the fused ranking and candidate segments.
 
@@ -507,7 +508,10 @@ def select_topics(
     ``topic_min_probability`` are kept, most likely first (ties keep the
     candidate order), at most ``max_results`` topics and ``max_results``
     segments; ``ordered`` lists them as ``"T:<tag>"`` and ``"S:<ref>"``.
-    When nothing qualifies, the legacy choice stands.
+    When nothing qualifies, the legacy choice stands, and ``answered`` (when
+    given) records ``none_relevant``: Jev did answer, so asking again with
+    the same candidates would return the same nothing. A failed or skipped
+    call records nothing.
     """
     rt = runtime if runtime is not None else current()
 
@@ -542,6 +546,8 @@ def select_topics(
                 counts[kind] += 1
                 ordered.append(key)
         if not ordered:
+            if answered is not None:
+                answered["none_relevant"] = True
             return JevOutcome.fallback("none_relevant", response=outcome.response)
         tags = [key[2:] for key in ordered if key.startswith("T:")]
         detail = {

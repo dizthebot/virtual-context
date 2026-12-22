@@ -499,9 +499,11 @@ class ContextRetriever:
     ) -> tuple[list[str], bool, list[StoredSummary]]:
         """The topics to retrieve, whether Jev chose them, and the items it chose in order.
 
-        A turn's continuation calls resend the same request, so a Jev choice
+        A turn's continuation calls resend the same request, so Jev's answer
         is kept in the shared retrieval memo next to the scores it was made
-        from.
+        from. That includes the answer that nothing qualifies: it is as
+        repeatable as a choice, and it was otherwise asked for again on
+        every call of a tool loop.
         """
         from .judgment import select_topics
 
@@ -533,6 +535,8 @@ class ContextRetriever:
         can_memo = bool(topics_key and provider is not None and self._conversation_id)
         if can_memo:
             cached = provider.load_retrieval_memo(self._conversation_id, topics_key)
+            if isinstance(cached, dict) and cached.get("none_relevant") is True:
+                return list(ranked_tags[:max_results]), False, []
             ordered = cached.get("ordered") if isinstance(cached, dict) else None
             if isinstance(ordered, list) and ordered and all(isinstance(k, str) for k in ordered):
                 tags = [k[2:] for k in ordered if k.startswith("T:")]
@@ -548,13 +552,17 @@ class ContextRetriever:
                             segments[key[2:]] = self._segment_item(segment)
                 return tags, True, items(ordered, segments)
         segment_pool = self._segment_candidates(query_embedding) if self._embedding_pool_live() else []
+        answered: dict = {}
         tags, chosen_by_jev, ordered = select_topics(
             lookup_text, ranked_tags, load,
             max_results=max_results, runtime=self.judgment_runtime,
             segment_candidates=[(seg.ref, seg.summary) for seg in segment_pool],
+            answered=answered,
         )
         if chosen_by_jev and can_memo:
             provider.save_retrieval_memo(self._conversation_id, topics_key, {"ordered": ordered})
+        elif answered.get("none_relevant") and can_memo:
+            provider.save_retrieval_memo(self._conversation_id, topics_key, {"none_relevant": True})
         return tags, chosen_by_jev, items(ordered, {seg.ref: seg for seg in segment_pool}) if chosen_by_jev else []
 
     def _load_all_tag_summaries(self, token_budget: int) -> tuple[list[StoredSummary], int]:
