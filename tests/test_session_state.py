@@ -650,7 +650,9 @@ def test_context_hint_cache_roundtrip(provider):
     assert loaded == "<context-topics>cached</context-topics>"
 
 
-def test_tag_stats_snapshot_roundtrip(provider):
+def test_tag_stats_snapshot_roundtrip(mock_store):
+    # The snapshot is read through shared state, so it needs a working one.
+    provider = SessionStateProvider(redis_client=fakeredis.FakeRedis(), store=mock_store)
     stats = [
         TagStats(tag="api", usage_count=3, total_full_tokens=300, total_summary_tokens=75),
         TagStats(tag="auth", usage_count=1, total_full_tokens=120, total_summary_tokens=30),

@@ -26,7 +26,7 @@ def _provider(**kwargs):
 
 def test_default_bound_covers_measured_runtime_vocabularies():
     provider, _ = _provider()
-    assert provider._tag_embedding_runtime_max_per_model == 10000
+    assert provider._tag_embedding_runtime_max_per_model == 30000
 
 
 def test_vectors_survive_across_provider_instances():

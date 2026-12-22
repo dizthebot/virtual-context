@@ -34,7 +34,7 @@ def _fill(provider: SessionStateProvider, count: int) -> None:
 
 def test_default_bound_holds_measured_runtime_vocabularies():
     provider = _provider()
-    assert provider._tag_embedding_runtime_max_per_model == 10000
+    assert provider._tag_embedding_runtime_max_per_model == 30000
 
 
 def test_constructor_bound_governs_eviction():
@@ -63,7 +63,7 @@ def test_argument_wins_over_environment(monkeypatch):
 def test_blank_environment_keeps_the_default(monkeypatch, raw):
     monkeypatch.setenv("VC_TAG_EMBEDDING_RUNTIME_MAX_PER_MODEL", raw)
     provider = _provider()
-    assert provider._tag_embedding_runtime_max_per_model == 10000
+    assert provider._tag_embedding_runtime_max_per_model == 30000
 
 
 @pytest.mark.parametrize("raw", ["banana", "0", "-5"])

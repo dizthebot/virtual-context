@@ -13,6 +13,7 @@ from array import array
 import logging
 import math
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -140,6 +141,8 @@ class SessionState:
 # happens under the lock; readers receive copies.
 _PROCESS_TAG_VECTOR_CACHE: dict[str, OrderedDict[str, list[float]]] = {}
 _PROCESS_TAG_VECTOR_LOCK = threading.Lock()
+# model -> tag -> when this process last confirmed the shared copy exists.
+_PROCESS_TAG_VECTOR_CONFIRMED: dict[str, dict[str, float]] = {}
 
 
 class SessionStateProvider:
@@ -147,18 +150,22 @@ class SessionStateProvider:
 
     _PAYLOAD_TOKEN_CACHE_TTL_SECONDS = 6 * 60 * 60
     _TAG_STATS_CACHE_TTL_SECONDS = 6 * 60 * 60
-    _TAG_EMBEDDING_CACHE_TTL_SECONDS = 24 * 60 * 60
+    # A tag's embedding is a pure function of the model and the tag text, so
+    # nothing makes a stored one wrong. The expiry only reclaims vectors no
+    # conversation reads any more: every use pushes it out again, at most
+    # once per refresh interval per process.
+    _TAG_EMBEDDING_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
+    _TAG_EMBEDDING_REFRESH_SECONDS = 6 * 60 * 60
     _TAG_SUMMARY_EMBEDDING_SNAPSHOT_TTL_SECONDS = 24 * 60 * 60
     _CONTEXT_HINT_CACHE_TTL_SECONDS = 6 * 60 * 60
-    # Default sized against measured RUNTIME vocabularies, which run about
-    # a thousand entries above durable counts (live, uncompacted tags):
-    # the largest observed conversation holds ~7,000 runtime entries, so
-    # 10,000 keeps every measured single conversation resident with margin
-    # while bounding worst-case per-process residency. Several outlier
-    # conversations sharing one process can exceed it and degrade to LRU
-    # re-materialization; raise via the environment override if that shows
-    # up in the embedding breakdown instrumentation.
-    _TAG_EMBEDDING_RUNTIME_MAX_PER_MODEL = 10000
+    # Sized so the conversations one process serves stay resident together.
+    # The two largest measured vocabularies hold about 9,700 and 6,700
+    # entries; a bound of 10,000 let either evict the other, and each
+    # eviction became a reload on the next request. An entry is one float32
+    # vector, so the bound costs roughly 1.6 KB per entry when full. Raise
+    # via the environment override if evictions show up in the embedding
+    # breakdown instrumentation.
+    _TAG_EMBEDDING_RUNTIME_MAX_PER_MODEL = 30000
     _TAG_EMBEDDING_RUNTIME_MAX_ENV = "VC_TAG_EMBEDDING_RUNTIME_MAX_PER_MODEL"
 
     def __init__(
@@ -200,7 +207,8 @@ class SessionStateProvider:
                 f"integer, got {resolved_cap!r}"
             )
         self._tag_embedding_runtime_max_per_model = int(resolved_cap)
-        self._tag_stats_runtime_cache: dict[str, list[TagStats]] = {}
+        # conversation -> (shared snapshot version, stats)
+        self._tag_stats_runtime_cache: dict[str, tuple[int, list[TagStats]]] = {}
         # conversation -> (snapshot version, segment ref per chunk row, matrix)
         self._segment_chunk_matrix_runtime_cache: dict[str, tuple[int, list[str], object]] = {}
         # conversation -> (snapshot version, normalized map, lazily built matrix)
@@ -216,6 +224,9 @@ class SessionStateProvider:
 
     def _tag_stats_cache_key(self, conversation_id: str) -> str:
         return f"vc:tag_stats:{conversation_id}"
+
+    def _tag_stats_version_key(self, conversation_id: str) -> str:
+        return f"vc:tag_stats_ver:{conversation_id}"
 
     def _tag_embedding_cache_key(self, model_name: str, tag: str) -> str:
         digest = hashlib.sha1(f"{model_name}\0{tag}".encode("utf-8")).hexdigest()
@@ -387,8 +398,61 @@ class SessionStateProvider:
         with _PROCESS_TAG_VECTOR_LOCK:
             cache[tag] = vector
             cache.move_to_end(tag)
+            confirmed = _PROCESS_TAG_VECTOR_CONFIRMED.get(model_name)
             while len(cache) > self._tag_embedding_runtime_max_per_model:
-                cache.popitem(last=False)
+                evicted, _ = cache.popitem(last=False)
+                if confirmed is not None:
+                    confirmed.pop(evicted, None)
+
+    def _keep_shared_tag_embeddings(self, model_name: str, tags: list[str]) -> None:
+        """Push out the shared expiry of embeddings in use, restoring any that are gone.
+
+        A process that holds a vector answers from memory and never touches
+        the shared copy, so without this the shared copy expires under a
+        vocabulary that is read on every request, and the next process
+        without its own copy recomputes all of it inside a request.
+        """
+        now = time.monotonic()
+        with _PROCESS_TAG_VECTOR_LOCK:
+            confirmed = _PROCESS_TAG_VECTOR_CONFIRMED.setdefault(model_name, {})
+            due = [
+                tag for tag in tags
+                if now - confirmed.get(tag, float("-inf")) >= self._TAG_EMBEDDING_REFRESH_SECONDS
+            ]
+        if not due:
+            return
+        try:
+            ttl = self._TAG_EMBEDDING_CACHE_TTL_SECONDS
+            with self._redis.pipeline() as pipe:
+                for tag in due:
+                    pipe.expire(self._tag_embedding_cache_key(model_name, tag), ttl)
+                present = pipe.execute()
+            gone = [tag for tag, ok in zip(due, present) if not ok]
+            if gone:
+                cache = self._runtime_tag_cache(model_name)
+                with _PROCESS_TAG_VECTOR_LOCK:
+                    restore = {tag: cache[tag] for tag in gone if tag in cache}
+                if restore:
+                    with self._redis.pipeline() as pipe:
+                        for tag, vector in restore.items():
+                            pipe.set(
+                                self._tag_embedding_cache_key(model_name, tag),
+                                self._encode_vector(vector),
+                                ex=ttl,
+                            )
+                        pipe.execute()
+                    logger.info(
+                        "TAG_EMBEDDING_RESTORED model=%s restored=%d checked=%d",
+                        model_name, len(restore), len(due),
+                    )
+            with _PROCESS_TAG_VECTOR_LOCK:
+                for tag in due:
+                    confirmed[tag] = now
+        except Exception:
+            logger.warning(
+                "Redis tag-embedding refresh failed (model=%s tags=%d)",
+                model_name, len(due), exc_info=True,
+            )
 
     @staticmethod
     def _clone_tag_stats(stats: list[TagStats]) -> list[TagStats]:
@@ -1023,17 +1087,37 @@ class SessionStateProvider:
             return None
 
     def load_tag_stats_snapshot(self, conversation_id: str) -> list[TagStats] | None:
-        """Load cached conversation-scoped TagStats snapshot."""
-        if conversation_id in self._tag_stats_runtime_cache:
-            return self._clone_tag_stats(self._tag_stats_runtime_cache[conversation_id])
+        """Load cached conversation-scoped TagStats snapshot.
+
+        This process's copy is used only while it is the snapshot every
+        other process reads: the shared version moves on each save, and a
+        snapshot that has expired from shared state is rebuilt by the
+        caller. A copy kept without that check stays frozen for the life of
+        the process, and processes then disagree about the vocabulary.
+        """
         try:
-            raw = self._redis.get(self._tag_stats_cache_key(conversation_id))
+            key = self._tag_stats_cache_key(conversation_id)
+            with self._redis.pipeline() as pipe:
+                pipe.get(self._tag_stats_version_key(conversation_id))
+                pipe.exists(key)
+                raw_version, present = pipe.execute()
+            try:
+                version = int(raw_version) if raw_version is not None else 0
+            except (TypeError, ValueError):
+                version = 0
+            if not present:
+                self._tag_stats_runtime_cache.pop(conversation_id, None)
+                return None
+            cached = self._tag_stats_runtime_cache.get(conversation_id)
+            if cached is not None and cached[0] == version:
+                return self._clone_tag_stats(cached[1])
+            raw = self._redis.get(key)
             if raw is None:
                 return None
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
             stats = self._deserialize_tag_stats(json.loads(raw))
-            self._tag_stats_runtime_cache[conversation_id] = self._clone_tag_stats(stats)
+            self._tag_stats_runtime_cache[conversation_id] = (version, self._clone_tag_stats(stats))
             return stats
         except Exception:
             logger.warning(
@@ -1053,11 +1137,16 @@ class SessionStateProvider:
         """Save shared TagStats snapshot for a conversation."""
         try:
             serialized = self._serialize_tag_stats(tag_stats)
-            self._tag_stats_runtime_cache[conversation_id] = self._deserialize_tag_stats(serialized)
-            self._redis.set(
-                self._tag_stats_cache_key(conversation_id),
-                json.dumps(serialized, default=str).encode("utf-8"),
-                ex=ttl_seconds or self._TAG_STATS_CACHE_TTL_SECONDS,
+            with self._redis.pipeline() as pipe:
+                pipe.set(
+                    self._tag_stats_cache_key(conversation_id),
+                    json.dumps(serialized, default=str).encode("utf-8"),
+                    ex=ttl_seconds or self._TAG_STATS_CACHE_TTL_SECONDS,
+                )
+                pipe.incr(self._tag_stats_version_key(conversation_id))
+                _, version = pipe.execute()
+            self._tag_stats_runtime_cache[conversation_id] = (
+                int(version), self._deserialize_tag_stats(serialized),
             )
         except Exception:
             logger.warning(
@@ -1077,7 +1166,10 @@ class SessionStateProvider:
     def delete_tag_stats_snapshot(self, conversation_id: str) -> None:
         self._tag_stats_runtime_cache.pop(conversation_id, None)
         try:
-            self._redis.delete(self._tag_stats_cache_key(conversation_id))
+            with self._redis.pipeline() as pipe:
+                pipe.delete(self._tag_stats_cache_key(conversation_id))
+                pipe.incr(self._tag_stats_version_key(conversation_id))
+                pipe.execute()
         except Exception:
             pass
 
@@ -1141,6 +1233,7 @@ class SessionStateProvider:
                 runtime_cache.move_to_end(tag)
                 loaded[tag] = cached
         if not missing:
+            self._keep_shared_tag_embeddings(model_name, list(loaded))
             return loaded
 
         try:
@@ -1169,6 +1262,7 @@ class SessionStateProvider:
             if legacy:
                 # Rewrite once so the next cold load reads packed floats.
                 self.save_tag_embeddings(model_name, legacy)
+            self._keep_shared_tag_embeddings(model_name, list(loaded))
             return loaded
         except Exception:
             logger.warning(
@@ -1200,6 +1294,13 @@ class SessionStateProvider:
                         ex=ttl,
                     )
                 pipe.execute()
+            now = time.monotonic()
+            with _PROCESS_TAG_VECTOR_LOCK:
+                confirmed = _PROCESS_TAG_VECTOR_CONFIRMED.setdefault(model_name, {})
+                cache = self._runtime_tag_cache(model_name)
+                for tag in embeddings_by_tag:
+                    if tag in cache:
+                        confirmed[tag] = now
         except Exception:
             logger.warning(
                 "Redis tag-embedding cache save failed (model=%s tags=%d)",

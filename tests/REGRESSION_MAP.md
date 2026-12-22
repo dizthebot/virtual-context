@@ -1543,6 +1543,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_benchmark_retrieval_authority.py` | BUG-059 |
 | `test_prepare_user_message_strip.py` | BUG-060 |
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
+| `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_actor_card_admission_quality.py` | BUG-063 |
 | `test_actor_card_style_evidence.py` | BUG-069 |
 | `test_actor_card_resource_preferences.py` | BUG-071 |
@@ -1697,6 +1698,28 @@ Use `pytest -m regression` to run all regression tests.
   - `test_history_widening_guard.py::test_payload_larger_than_the_store_keeps_durable_history`
   - `test_history_widening_guard.py::test_no_request_path_can_reach_a_conversation_delete`
   - `test_proxy_session.py::TestResolvePrepareState::test_widening_never_deletes_the_conversation`
+
+### BUG-146 — a vocabulary read on every request expired from the shared embedding cache
+
+- **Symptom**: one request spent about 30 seconds in inbound tagging recomputing thousands of tag embeddings that had been cached the day before (`EMBED_TAG_BREAKDOWN ... shared_hits=761 embedded_missing=5870`), and the same recomputation recurred roughly once a day per large conversation.
+- **Root cause**: shared tag embeddings were written with a 24 hour expiry that reads never renewed. A process holding the vectors answers from memory and never touches the shared copy, so the shared copy expired under a vocabulary in constant use, and the next process without its own copy recomputed all of it inside a request. The per-process bound of 10,000 entries was also smaller than two measured vocabularies together, so one conversation evicted another.
+- **Fix**: the shared expiry is 30 days and is pushed out on use, at most once per refresh interval per process; an entry found missing is written back from the process copy. The per-process bound is 30,000.
+- **Tests**:
+  - `test_shared_cache_consistency.py::test_a_vocabulary_read_from_memory_is_restored_after_its_shared_copy_expires`
+  - `test_shared_cache_consistency.py::test_reading_a_vocabulary_pushes_its_shared_expiry_out`
+  - `test_shared_cache_consistency.py::test_a_vocabulary_loaded_from_shared_state_has_its_expiry_pushed_out`
+  - `test_shared_cache_consistency.py::test_two_large_vocabularies_stay_resident_in_one_process`
+
+### BUG-147 — each process kept its own frozen copy of a conversation's tag statistics
+
+- **Symptom**: requests for one conversation saw different vocabularies depending on which process served them (`EMBED_TAG_BREAKDOWN vocab=` ranged from 6,310 to 6,674 within nine minutes), so the shared retrieval memo missed on most continuation calls of a turn and retrieval differed between calls.
+- **Root cause**: a process that loaded the tag statistics snapshot kept it for the life of the process. Neither a newer snapshot saved by another process nor the shared snapshot's expiry reached it.
+- **Fix**: every save or delete moves a shared version; a process uses its copy only while the version matches and the shared snapshot still exists.
+- **Tests**:
+  - `test_shared_cache_consistency.py::test_every_process_reads_the_snapshot_another_process_saved`
+  - `test_shared_cache_consistency.py::test_an_expired_snapshot_is_not_served_from_a_process_copy`
+  - `test_shared_cache_consistency.py::test_an_unchanged_snapshot_is_not_fetched_again`
+  - `test_shared_cache_consistency.py::test_deleting_a_snapshot_reaches_every_process`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 
