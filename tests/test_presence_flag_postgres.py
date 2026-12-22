@@ -94,6 +94,15 @@ def test_postgres_trims_exactly_what_python_strips(conv):
         " padded ",
         "0",
         "",
+        # Presence is read from the start of the text; these straddle that slice.
+        " " * 200,
+        " " * 200 + "late content",
+        " " * 64 + "x",
+        " " * 63 + "x",
+        "\u3000" * 63,
+        "\u3000" * 63 + "x",
+        "\u3000" * 200 + "x",
+        "x" * 5000,
     ],
 )
 def test_postgres_presence_flag_agrees_with_python_strip(conv, user_text):

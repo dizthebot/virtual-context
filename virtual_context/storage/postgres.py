@@ -1000,6 +1000,27 @@ def _structured_summary_from_json(raw: object):
     return strict_structured_summary(decoded)
 
 
+_HAS_TEXT_PREFIX_CHARS = 64
+
+
+def _has_text_sql(column: str) -> str:
+    """SQL for "*column* holds something other than whitespace", using ``%(ws)s``.
+
+    Trimming a whole text reads all of it, and these are the widest values
+    in the table. Almost every text shows a non-space character within its
+    first few, and a leading slice is fetched without reading the rest, so
+    the whole text is only trimmed when a long one opens with nothing but
+    whitespace. A text no longer than the slice is the slice. The result is
+    the same as trimming the whole text in every case.
+    """
+    n = _HAS_TEXT_PREFIX_CHARS
+    return (
+        f"(CASE WHEN btrim(left(coalesce({column}, ''), {n}), %(ws)s) <> '' THEN true"
+        f" WHEN octet_length(coalesce({column}, '')) <= {n} THEN false"
+        f" ELSE btrim({column}, %(ws)s) <> '' END)"
+    )
+
+
 def _row_to_reconcile_row(row: dict) -> CanonicalTurnReconcileRow:
     """Map a projected result row to the reconciliation projection.
 
@@ -12712,7 +12733,8 @@ class PostgresStore(PostgresVectorSearchMixin, RelationalStoreMixin, ContextStor
         the content and normalized-text columns. Those are the widest part
         of a row and are stored out of line, so fetching them dominates
         the cost of a load that never reads them, only whether user or
-        assistant text is present at all.
+        assistant text is present at all. That presence is read from the
+        start of each text (see ``_has_text_sql``).
         """
         with self.pool.connection() as conn:
             rows = conn.execute(
@@ -12725,14 +12747,14 @@ class PostgresStore(PostgresVectorSearchMixin, RelationalStoreMixin, ContextStor
                           reply_target_body, reply_attribution_version,
                           audience_conversation_id, audience_attribution_version,
                           first_seen_at, last_seen_at, source_batch_id,
-                          (btrim(coalesce(user_content, ''), %s) <> '')
+                          """ + _has_text_sql("user_content") + """
                               AS has_user_content,
-                          (btrim(coalesce(assistant_content, ''), %s) <> '')
+                          """ + _has_text_sql("assistant_content") + """
                               AS has_assistant_content
                    FROM canonical_turns_ordinal
-                   WHERE conversation_id = %s
+                   WHERE conversation_id = %(conversation_id)s
                    ORDER BY sort_key, canonical_turn_id""",
-                (STRIP_WHITESPACE, STRIP_WHITESPACE, conversation_id),
+                {"ws": STRIP_WHITESPACE, "conversation_id": conversation_id},
             ).fetchall()
         return [_row_to_reconcile_row(row) for row in rows]
 

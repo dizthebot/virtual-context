@@ -1545,6 +1545,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_judgment_topic_select.py` | BUG-148 |
+| `test_presence_flag_postgres.py` | BUG-048, BUG-149 |
 | `test_actor_card_admission_quality.py` | BUG-063 |
 | `test_actor_card_style_evidence.py` | BUG-069 |
 | `test_actor_card_resource_preferences.py` | BUG-071 |
@@ -1730,6 +1731,14 @@ Use `pytest -m regression` to run all regression tests.
 - **Tests**:
   - `test_judgment_topic_select.py::test_nothing_relevant_is_asked_once_per_turn_not_once_per_tool_call`
   - `test_judgment_topic_select.py::test_a_failed_jev_call_is_asked_again_on_the_next_call`
+
+### BUG-149 — the reconciliation row load read every stored message to learn whether it was empty
+
+- **Symptom**: the projected row load that every request's ingest performs took about 300 ms for 8,250 rows, almost all of it in the two "has text" flags.
+- **Root cause**: the flags trimmed the whole user and assistant text of every row, which reads the widest values in the table.
+- **Fix**: `_has_text_sql` reads the start of each text and trims the whole text only when a long one opens with whitespace. The result is identical for every text.
+- **Tests**:
+  - `test_presence_flag_postgres.py::test_postgres_presence_flag_agrees_with_python_strip`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 
