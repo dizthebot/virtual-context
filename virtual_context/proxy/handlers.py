@@ -26,6 +26,7 @@ from ..types import SpeakerRetrievalContext
 
 from .formats import get_format
 from .continuation import ContinuationError, ContinuationSession
+from . import request_timeline
 from .request_context import RequestContext, provider_identity
 from .response_codec import collect_response, response_events
 from .message_filter import (
@@ -706,7 +707,9 @@ async def _handle_streaming(
     upstream_limit = context.upstream_limit
     metrics, speaker_context, roster_snapshot = context.metrics, context.speaker_context, context.roster_snapshot
     session = continuation_session or (_continuation_session(context, state) if state else None)
+    request_timeline.mark("handler_setup")
     body = await _admit_initial(body, context, session)
+    request_timeline.mark("admit")
 
     headers = dict(headers)
     headers.pop("accept-encoding", None)
@@ -722,12 +725,14 @@ async def _handle_streaming(
     # body streams lazily via aiter_bytes().
     t_upstream = time.monotonic()
     req = client.build_request("POST", url, headers=headers, json=body)
+    request_timeline.mark("build_upstream_request")
     try:
         upstream = await client.send(req, stream=True)
     except BaseException:
         if session:
             await session.close()
         raise
+    request_timeline.mark("upstream_headers")
 
     # Non-2xx: drain body and return as JSON error (not broken SSE)
     if upstream.status_code >= 300:
@@ -808,6 +813,7 @@ async def _handle_streaming(
         nonlocal t_upstream
         _usage = usage or {}
         upstream_ms = round((time.monotonic() - t_upstream) * 1000, 1)
+        request_timeline.mark("upstream_stream")
         if metrics:
             metrics.record({
                 "type": "response",
@@ -853,6 +859,8 @@ async def _handle_streaming(
             turn, int(upstream_ms), int(round(overhead_ms + upstream_ms)),
             len(assistant_text),
         )
+        request_timeline.mark("after_upstream")
+        request_timeline.emit(conversation_id=conversation_id, turn=turn)
         if response_log_path:
             try:
                 response_log_path.write_text(
@@ -1079,7 +1087,9 @@ async def _handle_non_streaming(
     upstream_limit = context.upstream_limit
     metrics, speaker_context, roster_snapshot = context.metrics, context.speaker_context, context.roster_snapshot
     session = continuation_session or (_continuation_session(context, state) if state else None)
+    request_timeline.mark("handler_setup")
     body = await _admit_initial(body, context, session)
+    request_timeline.mark("admit")
     t_upstream = time.monotonic()
     resp = initial_response
     try:
@@ -1104,6 +1114,7 @@ async def _handle_non_streaming(
             await resp.aclose()
         raise
     upstream_ms = round((time.monotonic() - t_upstream) * 1000, 1)
+    request_timeline.mark("upstream")
 
     # 3-from-llm: raw upstream response before any modification
     if request_log_dir and log_prefix:
@@ -1197,6 +1208,8 @@ async def _handle_non_streaming(
         turn, int(upstream_ms), int(round(overhead_ms + upstream_ms)),
         len(assistant_text or ""),
     )
+    request_timeline.mark("after_upstream")
+    request_timeline.emit(conversation_id=conversation_id, turn=turn)
 
     # Forward response headers (filter hop-by-hop)
     resp_headers = _forward_headers(dict(resp.headers))

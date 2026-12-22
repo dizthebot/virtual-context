@@ -3153,7 +3153,10 @@ def create_app(
         if request.method != "POST":
             return await _passthrough(client, request, url, fwd_headers)
 
+        from . import request_timeline
+        request_timeline.start()
         body_bytes = await request.body()
+        request_timeline.mark("read_body")
         if not body_bytes:
             return await _passthrough_bytes(client, request.method, url, fwd_headers, body_bytes)
         # The body is parsed and re-serialized here, so transport compression is
@@ -3240,6 +3243,7 @@ def create_app(
         # The LLM should never see stale markers.
         body = _strip_conversation_markers(body)
 
+        request_timeline.mark("parse_body")
         # Route to the correct session
         state: ProxyState | None = None
         _resolver = getattr(app.state, "state_resolver", None)
@@ -3268,6 +3272,7 @@ def create_app(
                     body, state.engine.config.conversation_id,
                 )
 
+        request_timeline.mark("resolve_state")
         # In multi-tenant mode, use the tenant's metrics so captures
         # (request, enriched, response) land on the correct instance.
         request_metrics = state.metrics if state and state.metrics else metrics
@@ -3295,6 +3300,7 @@ def create_app(
         if state:
             continuation = _continuation_session(context, state)
             resumed = await continuation.resume(body)
+            request_timeline.mark("resume_check")
             if resumed is not None:
                 # Hidden provider evidence bypasses source ingest, compaction and
                 # role derivation. Only this exact continuation can consume it.
@@ -3360,6 +3366,7 @@ def create_app(
             log_prefix=_log_prefix,
             model_name=model_from_path(path),
         )
+        request_timeline.mark("prepare")
 
         context = replace(
             context, turn=result.turn, request_turn=result.request_turn, turn_id=result.turn_id,
