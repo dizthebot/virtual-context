@@ -1545,6 +1545,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_untagged_group_scan_postgres.py` | BUG-150 |
+| `test_admission_counts_once.py` | PROXY-045 |
 | `test_repeated_text_always_dropped.py` | PROXY-046 |
 | `test_judgment_topic_select.py` | BUG-148 |
 | `test_presence_flag_postgres.py` | BUG-048, BUG-149 |
@@ -1766,6 +1767,17 @@ Use `pytest -m regression` to run all regression tests.
   - `test_repeated_text_always_dropped.py::test_a_turns_tool_calls_leave_every_earlier_message_as_it_was`
   - `test_repeated_text_always_dropped.py::test_instructions_and_tool_outputs_are_never_reduced`
   - `test_repeated_text_always_dropped.py::test_a_payload_without_repeats_is_untouched`
+
+### PROXY-045 — admission tokenized every outbound payload twice more
+
+- **Symptom**: `REQUEST_WALL` showed 300 to 460 ms in `admit` on every request, after preparation had already counted the same payload.
+- **Root cause**: `admit_provider_payload` counted the payload once to decide whether to trim and again to check the result, and never used the count preparation made.
+- **Fix**: a count the caller already made is trusted while it leaves a fifth of the input limit unused; otherwise the payload is counted once, and again only if it was trimmed.
+- **Tests**:
+  - `test_admission_counts_once.py::test_a_payload_counted_well_inside_the_limit_is_admitted_without_recounting`
+  - `test_admission_counts_once.py::test_a_known_count_close_to_the_limit_is_checked_again`
+  - `test_admission_counts_once.py::test_an_uncounted_payload_that_fits_is_counted_once`
+  - `test_admission_counts_once.py::test_a_wrong_known_count_cannot_admit_an_oversized_payload_past_the_headroom`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 

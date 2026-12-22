@@ -1185,16 +1185,33 @@ class PayloadBudgetExceeded(ValueError):
         )
 
 
-def admit_provider_payload(body: dict, upstream_limit: int, fmt) -> tuple[dict, int]:
+# A count made earlier for the same payload is trusted for admission only
+# while it leaves this much of the input limit unused.
+_ADMIT_KNOWN_COUNT_HEADROOM = 0.8
+
+
+def admit_provider_payload(
+    body: dict, upstream_limit: int, fmt, *, known_tokens: int = 0,
+) -> tuple[dict, int]:
     """Trim eligible history, then reject any remaining input overflow.
 
     System instructions, trusted context and the protected recent turns are
     never silently truncated. The same admission rule applies before the
     initial provider call and after tool results grow a continuation.
+
+    Counting a payload means tokenizing all of it. ``known_tokens`` is a
+    count the caller already made of this exact payload; when it is well
+    inside the limit the payload is admitted on it. Otherwise the payload is
+    counted once here, and again only if it had to be trimmed.
     """
     input_limit = max(0, upstream_limit - fmt.output_token_allowance(body))
+    if 0 < known_tokens <= input_limit * _ADMIT_KNOWN_COUNT_HEADROOM:
+        return body, 0
+    total = fmt.estimate_payload_tokens(body)
+    if total <= input_limit:
+        return body, 0
     result, removed = trim_to_upstream_limit(body, input_limit, fmt)
-    actual = fmt.estimate_payload_tokens(result)
+    actual = total if result is body else fmt.estimate_payload_tokens(result)
     if actual > input_limit:
         raise PayloadBudgetExceeded(actual, input_limit)
     return result, removed

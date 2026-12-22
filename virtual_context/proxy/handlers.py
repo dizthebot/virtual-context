@@ -84,7 +84,10 @@ def _continuation_session(context, state):
 
 async def _admit_initial(body, context, session):
     try:
-        return (await asyncio.to_thread(admit_provider_payload, body, context.upstream_limit, get_format(context.api_format)))[0]
+        return (await asyncio.to_thread(
+            admit_provider_payload, body, context.upstream_limit, get_format(context.api_format),
+            known_tokens=int(getattr(context, "payload_tokens", 0) or 0),
+        ))[0]
     except BaseException:
         if session:
             await session.close()
