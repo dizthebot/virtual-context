@@ -118,6 +118,9 @@ from .handlers import (  # noqa: F401
 logger = logging.getLogger(__name__)
 
 _PREP_BREAKDOWN_LOG_THRESHOLD_MS = 1_000.0
+# Off switch for the always-on removal of host-repeated text from all but
+# the newest message that carries it.
+_DROP_REPEATED_TEXT = os.environ.get("VC_DROP_REPEATED_TEXT", "1").strip().lower() not in ("0", "false", "off", "no")
 _PREP_BREAKDOWN_LOG_THRESHOLD_BYTES = 1_000_000
 _PREP_BREAKDOWN_MAX_STAGES = 8
 _PROTECTED_BREAKDOWN_LOG_THRESHOLD_TOKENS = 50_000
@@ -2077,6 +2080,20 @@ async def prepare_payload(
     _note_prep("estimate_system_tokens", _system_tokens_stage)
 
     # Strip VC internal markers before token counting and upstream send
+    _repeat_stage = time.monotonic()
+    if state and _DROP_REPEATED_TEXT:
+        try:
+            from .message_filter import drop_text_repeated_later
+            _repeat_blocks, _repeat_freed = drop_text_repeated_later(enriched_body, fmt)
+            if _repeat_blocks:
+                logger.info(
+                    "REPEATED_TEXT conv=%s blocks=%d freed=%d bytes",
+                    state.engine.config.conversation_id, _repeat_blocks, _repeat_freed,
+                )
+        except Exception:
+            logger.warning("repeated text reduction failed", exc_info=True)
+    _note_prep("drop_repeated_text", _repeat_stage)
+
     _strip_stage = time.monotonic()
     fmt.strip_vc_markers(enriched_body)
     _note_prep("strip_vc_markers", _strip_stage)

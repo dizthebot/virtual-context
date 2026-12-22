@@ -1545,6 +1545,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_untagged_group_scan_postgres.py` | BUG-150 |
+| `test_repeated_text_always_dropped.py` | PROXY-046 |
 | `test_judgment_topic_select.py` | BUG-148 |
 | `test_presence_flag_postgres.py` | BUG-048, BUG-149 |
 | `test_actor_card_admission_quality.py` | BUG-063 |
@@ -1753,6 +1754,18 @@ Use `pytest -m regression` to run all regression tests.
   - `test_untagged_group_scan_postgres.py::test_a_trailing_user_half_alone_is_not_work_yet`
   - `test_untagged_group_scan_postgres.py::test_an_earlier_one_sided_group_is_terminal_work`
   - `test_untagged_group_scan_postgres.py::test_claiming_finds_the_untagged_group`
+
+### PROXY-046 — host-repeated history was cut only over budget, by a different amount each request
+
+- **Symptom**: a group chat payload of 456,708 tokens held 251,502 tokens of text repeated verbatim across user messages, because the host attaches the running chat history to every message. The repeats were removed only when the payload exceeded the budget and only as far as that request needed, so the same earlier message left the proxy in a different form on consecutive requests of one turn, and the provider's prompt cache stopped at it.
+- **Root cause**: removing repeated text was a budget enforcement stage. Its result depended on how far over budget each request was, not on the payload alone.
+- **Fix**: `drop_text_repeated_later` runs on every request before the payload is counted and keeps only the newest copy of repeated lines. The result is a function of the payload, so a turn's tool calls leave every earlier message unchanged. `VC_DROP_REPEATED_TEXT=0` turns it off.
+- **Tests**:
+  - `test_repeated_text_always_dropped.py::test_only_the_newest_message_keeps_the_repeated_history`
+  - `test_repeated_text_always_dropped.py::test_nothing_is_lost`
+  - `test_repeated_text_always_dropped.py::test_a_turns_tool_calls_leave_every_earlier_message_as_it_was`
+  - `test_repeated_text_always_dropped.py::test_instructions_and_tool_outputs_are_never_reduced`
+  - `test_repeated_text_always_dropped.py::test_a_payload_without_repeats_is_untouched`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 

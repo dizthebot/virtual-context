@@ -2779,6 +2779,36 @@ def _repeated_text_savings(
     return savings
 
 
+def drop_text_repeated_later(body: dict, fmt: PayloadFormat) -> tuple[int, int]:
+    """Keep only the newest copy of text a host repeats across messages.
+
+    A host that attaches the running chat history to every user message
+    sends the same lines once per message. This removes them from every
+    message but the last one that carries them, on every request, so the
+    result depends only on the payload: the same messages always come out
+    the same way, and nothing is lost because the newest copy stays whole.
+    Left to budget enforcement alone, the cut happened only over budget and
+    by a different amount each time, which changed earlier messages from
+    one request of a turn to the next.
+
+    Returns ``(blocks_reduced, bytes_freed)``.
+    """
+    messages = fmt.get_messages(body)
+    savings = _repeated_text_savings(messages, fmt)
+    reduced = freed = 0
+    # Oldest first: each block is compared with later blocks as the host
+    # sent them, before any of those is reduced.
+    for (mi, bi), repeated in sorted(savings.items()):
+        saved = _reduce_repeated_text(body, ReducibleItem(
+            msg_index=mi, block_index=bi, category="repeated_text",
+            size_bytes=repeated, location="messages",
+        ), fmt)
+        if saved > 0:
+            reduced += 1
+            freed += saved
+    return reduced, freed
+
+
 def scan_reducible_items(
     body: dict,
     fmt: PayloadFormat,
