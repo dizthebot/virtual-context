@@ -1544,6 +1544,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_prepare_user_message_strip.py` | BUG-060 |
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
+| `test_untagged_group_scan_postgres.py` | BUG-150 |
 | `test_judgment_topic_select.py` | BUG-148 |
 | `test_presence_flag_postgres.py` | BUG-048, BUG-149 |
 | `test_actor_card_admission_quality.py` | BUG-063 |
@@ -1739,6 +1740,19 @@ Use `pytest -m regression` to run all regression tests.
 - **Fix**: `_has_text_sql` reads the start of each text and trims the whole text only when a long one opens with whitespace. The result is identical for every text.
 - **Tests**:
   - `test_presence_flag_postgres.py::test_postgres_presence_flag_agrees_with_python_strip`
+
+### BUG-150 — every request aggregated the whole conversation to find untagged work
+
+- **Symptom**: the request path spent about 435 ms per call asking whether a complete, untagged turn group exists in an 8,250 row conversation that held 12 untagged rows, and `claim_ingestion_for_complete_group` did so while holding the conversation's lifecycle lock.
+- **Root cause**: the query grouped every row of the conversation and evaluated the completeness test, which trims each row's text, before `HAVING` discarded the groups with no untagged row.
+- **Fix**: `_GROUPS_WITH_UNTAGGED_ROW_SQL` restricts the aggregate to groups that hold an untagged row, found through the partial index on untagged rows. A group is still judged on all of its rows. Applied to `has_complete_untagged_canonical_group`, `claim_ingestion_for_complete_group` and `iter_complete_untagged_canonical_groups`.
+- **Tests**:
+  - `test_untagged_group_scan_postgres.py::test_fully_tagged_history_holds_no_untagged_work`
+  - `test_untagged_group_scan_postgres.py::test_a_complete_untagged_group_is_found_behind_tagged_history`
+  - `test_untagged_group_scan_postgres.py::test_a_group_whose_other_half_is_already_tagged_is_still_complete`
+  - `test_untagged_group_scan_postgres.py::test_a_trailing_user_half_alone_is_not_work_yet`
+  - `test_untagged_group_scan_postgres.py::test_an_earlier_one_sided_group_is_terminal_work`
+  - `test_untagged_group_scan_postgres.py::test_claiming_finds_the_untagged_group`
 
 ### BUG-062 — admission mints single-half groups the tagging CAS refuses
 

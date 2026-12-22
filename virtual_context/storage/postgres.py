@@ -1000,6 +1000,18 @@ def _structured_summary_from_json(raw: object):
     return strict_structured_summary(decoded)
 
 
+# Narrows a "groups with an untagged row" aggregate to those groups before it
+# reads anything. The aggregate's HAVING already requires an untagged row, so
+# the result is the same, but without this every group of the conversation
+# is aggregated first, and the completeness test reads the text of every row.
+# ``{ct}`` is the outer canonical_turns reference.
+_GROUPS_WITH_UNTAGGED_ROW_SQL = (
+    "{ct}.turn_group_number IN ("
+    "SELECT untagged.turn_group_number FROM canonical_turns AS untagged"
+    " WHERE untagged.conversation_id = {ct}.conversation_id"
+    " AND untagged.tagged_at IS NULL)"
+)
+
 _HAS_TEXT_PREFIX_CHARS = 64
 
 
@@ -5304,6 +5316,7 @@ class PostgresStore(PostgresVectorSearchMixin, RelationalStoreMixin, ContextStor
                     ON c.conversation_id = ct.conversation_id
                  WHERE ct.conversation_id = %s
                    AND c.lifecycle_epoch = %s
+                   AND """ + _GROUPS_WITH_UNTAGGED_ROW_SQL.format(ct="ct") + """
                 GROUP BY ct.turn_group_number
                 HAVING ct.turn_group_number >= 0
                    AND SUM(CASE WHEN ct.tagged_at IS NULL THEN 1 ELSE 0 END) > 0
@@ -5450,6 +5463,7 @@ class PostgresStore(PostgresVectorSearchMixin, RelationalStoreMixin, ContextStor
                     SELECT 1
                       FROM canonical_turns
                      WHERE conversation_id = %s AND turn_group_number >= 0
+                       AND """ + _GROUPS_WITH_UNTAGGED_ROW_SQL.format(ct="canonical_turns") + """
                      GROUP BY turn_group_number
                     HAVING SUM(CASE WHEN tagged_at IS NULL THEN 1 ELSE 0 END) > 0
                        AND (
@@ -13073,6 +13087,7 @@ class PostgresStore(PostgresVectorSearchMixin, RelationalStoreMixin, ContextStor
                        AND c.deleted_at IS NULL
                        AND c.phase NOT IN ('deleted', 'merged')
                        AND ct.turn_group_number >= 0
+                       AND """ + _GROUPS_WITH_UNTAGGED_ROW_SQL.format(ct="ct") + """
                      GROUP BY ct.turn_group_number
                     HAVING SUM(CASE WHEN ct.tagged_at IS NULL THEN 1 ELSE 0 END) > 0
                        AND (
