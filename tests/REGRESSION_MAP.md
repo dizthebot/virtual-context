@@ -1545,6 +1545,7 @@ Use `pytest -m regression` to run all regression tests.
 | `test_history_widening_guard.py` | BUG-061, BUG-144, BUG-145 |
 | `test_shared_cache_consistency.py` | BUG-146, BUG-147 |
 | `test_untagged_group_scan_postgres.py` | BUG-150 |
+| `test_jev_client_retry.py` | BUG-083, BUG-151 |
 | `test_turn_context_pin.py` | PROXY-044 |
 | `test_admission_counts_once.py` | PROXY-045 |
 | `test_repeated_text_always_dropped.py` | PROXY-046 |
@@ -1756,6 +1757,15 @@ Use `pytest -m regression` to run all regression tests.
   - `test_untagged_group_scan_postgres.py::test_a_trailing_user_half_alone_is_not_work_yet`
   - `test_untagged_group_scan_postgres.py::test_an_earlier_one_sided_group_is_terminal_work`
   - `test_untagged_group_scan_postgres.py::test_claiming_finds_the_untagged_group`
+
+### BUG-151 — a judgment call was abandoned when its pooled connection had been reset
+
+- **Symptom**: fact curation and rerank calls failed at once with `WriteError: [Errno 104] Connection reset by peer` or `[Errno 32] Broken pipe`, made no judged choice and fell back. A fallen-back fact curation took over 20 s where the judged call takes about 0.3 s.
+- **Root cause**: `JevClient._post` resent only on `RemoteProtocolError`. A keep-alive connection closed by the server can also fail while the request body is being written, which raises `WriteError`.
+- **Fix**: `_post` resends once on `RemoteProtocolError` or any `NetworkError`. A second failure is still reported and falls back.
+- **Tests**:
+  - `test_jev_client_retry.py::test_a_reset_pooled_connection_is_retried_once`
+  - `test_jev_client_retry.py::test_a_connection_that_fails_twice_is_not_sent_a_third_time`
 
 ### PROXY-046 — host-repeated history was cut only over budget, by a different amount each request
 

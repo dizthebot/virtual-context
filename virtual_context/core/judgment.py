@@ -134,9 +134,11 @@ class JevClient:
 
         try:
             resp = send()
-        except httpx.RemoteProtocolError:
+        except (httpx.RemoteProtocolError, httpx.NetworkError):
             # A pooled keep-alive connection the server already closed fails
-            # before any response; judgments are side-effect free, so resend once.
+            # before any response: as a protocol error, or as a reset or a
+            # broken pipe while the request is written. Judgments are
+            # side-effect free, so resend once.
             resp = send()
         resp.raise_for_status()
         return resp.json()
